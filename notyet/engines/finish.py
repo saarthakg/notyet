@@ -25,7 +25,7 @@ import tokenize
 from collections import Counter
 from typing import Optional
 
-from notyet import snapshot
+from notyet import jsrun, snapshot
 from notyet.findings import Context, EngineResult, Finding, digests
 from notyet.source import parse
 
@@ -55,8 +55,17 @@ MAX_EACH = 6
 def run(ctx: Context) -> EngineResult:
     result = EngineResult()
     py = [d for d in ctx.deltas if d.status != "D" and d.path.endswith(".py")]
-    if not py:
+    js = [d for d in ctx.deltas if d.status != "D" and jsrun.is_source(d.path)]
+    if not py and not js:
         return result
+    if js:
+        from notyet.engines import jsfinish
+        for kind, items in jsfinish.leftovers(ctx, js).items():
+            result.findings += _leftover_findings(kind, items)
+        result.findings += jsfinish.unwired(ctx, js)
+        if not py:
+            result.checks.append("leftovers and code nothing calls, in the lines this session added")
+            return result
     added = snapshot.added_lines(ctx.root, ctx.baseline_tree, ctx.current_tree, py)
     sources: dict[str, str] = {}
     for d in py:
@@ -323,10 +332,11 @@ def _uses(ctx: Context, names: set[str]) -> dict[str, list[tuple[str, int]]]:
         if _DATA.search(path):
             continue
         prose = bool(_PROSE.search(path))
-        if path.endswith((".py", ".pyi")):
-            code, hashed, comment = content.partition("#")
-            if hashed and not any(q in code for q in "'\""):
-                content = code          # a comment, unless the # may sit inside a string
+        marker = "#" if path.endswith((".py", ".pyi")) else "//" if jsrun.is_source(path) else None
+        if marker:
+            code, hashed, comment = content.partition(marker)
+            if hashed and not any(q in code for q in "'\"`"):
+                content = code          # a comment, unless the marker may sit inside a string
         for m in words.finditer(content):
             if prose and not _as_code(content, m.start(), m.end()):
                 continue

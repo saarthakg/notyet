@@ -25,17 +25,25 @@ def git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout
 
 
-def commits(root: Path, limit: int) -> list[str]:
+def commits(root: Path, limit: int, lang: str = "py") -> list[str]:
     out = git(root, "log", "--first-parent", "--no-merges", "--format=@%H", "--name-only", "-n", str(limit * 6))
     picked, sha, files = [], None, []
     for line in out.splitlines() + ["@"]:
         if line.startswith("@"):
-            if sha and any(f.endswith(".py") and not snapshot_is_test(f) for f in files) and len(files) <= 30:
+            if sha and any(_source(f, lang) for f in files) and len(files) <= 30:
                 picked.append(sha)
             sha, files = line[1:], []
         elif line.strip():
             files.append(line.strip())
     return picked[:limit]
+
+
+def _source(path: str, lang: str) -> bool:
+    if lang == "js":
+        from notyet import jsrun
+        from notyet.engines.jsfinish import is_test_side as js_test
+        return jsrun.is_source(path) and not js_test(path)
+    return path.endswith(".py") and not snapshot_is_test(path)
 
 
 def snapshot_is_test(path: str) -> bool:
@@ -58,11 +66,12 @@ def main() -> int:
     ap.add_argument("out")
     ap.add_argument("repos", nargs="+")
     ap.add_argument("--commits", type=int, default=100)
+    ap.add_argument("--lang", choices=["py", "js"], default="py", help="commits that change Python, or JavaScript/TypeScript")
     ap.add_argument("--show", action="store_true")
     args = ap.parse_args()
     rows = []
     for repo in map(Path, args.repos):
-        for sha in commits(repo, args.commits):
+        for sha in commits(repo, args.commits, args.lang):
             hits = run(repo, sha)
             subject = git(repo, "log", "-1", "--format=%s", sha).strip()[:90]
             rows.append({"repo": repo.name, "sha": sha[:10], "subject": subject, "findings": hits})

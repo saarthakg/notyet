@@ -114,6 +114,70 @@ def test_the_gate_on_a_vitest_repo(tsrepo):
     verdict, found = _check(tsrepo, "untested", [("src/calc.ts", "export function sub",
                                                   "export function mul(a: number, b: number): number {\n  return a * b\n}\n\n"
                                                   "export function sub")])
-    assert [r for r, _ in found] == ["untested-change"]
+    assert [r for r, _ in found] == ["untested-change", "unwired-code"]
     verdict, found = _check(tsrepo, "broken", [("test/calc.test.ts", "describe(", "describe((")])
     assert found == [("test-regression", "test/calc.test.ts")]
+
+
+def _finish(repo, session):
+    from notyet import snapshot
+    from notyet.engines import finish
+    from notyet.findings import Context
+    root = str(repo)
+    current = snapshot.snapshot(root)
+    ctx = Context(root=root, session=session, config=config.load(root, session.baseline_tree),
+                  baseline_tree=session.baseline_tree, current_tree=current,
+                  deltas=snapshot.diff_trees(root, session.baseline_tree, current))
+    return finish.run(ctx).findings
+
+
+@pytest.fixture
+def plain_ts(tmp_path):
+    repo = tmp_path / "plain"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    _write(repo, "src/calc.ts", CALC)
+    _write(repo, "src/index.ts", 'export { add, sub } from "./calc"\n')
+    _write(repo, "test/calc.test.ts", TESTS)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "init")
+    return repo
+
+
+def test_leftovers_in_added_typescript(plain_ts):
+    session = store.start_session(str(plain_ts), "l", "session-start")
+    _write(plain_ts, "src/calc.ts", CALC.replace("  return a + b\n", "  debugger\n  // TODO: handle NaN\n  return a + b\n")
+           + 'const note = "debugger; // TODO not a comment"\n\nexport function mul(a: number, b: number): number {\n'
+             '  throw new Error("not implemented")\n}\n\n// const old = add(1, 2)\n// return old;\n'
+             '\n// Multiply two numbers, a and b,\n// the slow way round.\n'
+             'export function div(a: number, b: number): number {\n  console.debug("div", a, b)\n  return a / b\n}\n')
+    _write(plain_ts, "src/index.ts", 'export { add, sub, mul, div } from "./calc"\n')
+    found = {f.rule: f for f in _finish(plain_ts, session)}
+    assert set(found) == {"debugger-left", "todo-added", "placeholder", "commented-out-code", "debug-print"}
+    assert found["todo-added"].evidence == ["line 3: // TODO: handle NaN"]       # not the one in the string
+    assert found["commented-out-code"].evidence == ["line 16: const old = add(1, 2) / return old;"]
+
+
+def test_new_typescript_nothing_calls(plain_ts):
+    session = store.start_session(str(plain_ts), "u", "session-start")
+    _write(plain_ts, "src/calc.ts", CALC + "\nexport function mul(a: number, b: number): number {\n  return a * b\n}\n"
+           "\nfunction helper(): number {\n  return 1\n}\n\nexport const half = (x: number) => x / 2\n"
+           "\nexport default function main() {\n  return 0\n}\n")
+    _write(plain_ts, "test/calc.test.ts", TESTS + 'import { half } from "../src/calc"\nit("halves", () => { expect(half(2)).toBe(1) })\n')
+    found = {f.key.split("|")[1]: f.rule for f in _finish(plain_ts, session) if f.rule in ("unwired-code", "only-tests-use")}
+    assert found == {"mul": "unwired-code", "helper": "unwired-code", "half": "only-tests-use"}
+    # re-exported whole by an index: the package's API
+    _write(plain_ts, "src/index.ts", 'export * from "./calc"\n')
+    found = {f.key.split("|")[1] for f in _finish(plain_ts, session) if f.rule in ("unwired-code", "only-tests-use")}
+    assert found == {"helper"}
+
+
+def test_examples_a_comment_introduces_and_integration_helpers(plain_ts):
+    # both from merged react-router commits
+    session = store.start_session(str(plain_ts), "e", "session-start")
+    _write(plain_ts, "src/calc.ts", CALC + "\n// Handle export specifiers such as:\n//   export { default } from './component';\n"
+                                          "//   export { Component as default };\nexport const two = 2\n")
+    _write(plain_ts, "integration/helpers/console.ts", "export function isNoise(s: string): boolean {\n  return !s\n}\n")
+    _write(plain_ts, "integration/a-test.ts", 'import { isNoise } from "./helpers/console"\nisNoise("")\n')
+    _write(plain_ts, "src/index.ts", 'export * from "./calc"\n')
+    assert _finish(plain_ts, session) == []
