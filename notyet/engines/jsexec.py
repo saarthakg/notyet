@@ -60,6 +60,13 @@ def run(ctx: Context) -> EngineResult:
     if current.timed_out:
         result.gaps.append(f"tests NOT run: the {ctx.config.budget_seconds}s budget ran out before {runner} finished")
         return result
+    if current.outside:
+        ran = len({n.split("::")[0] for n in current.results})
+        result.gaps.append(f"tests incomplete: {runner} stopped on an error outside the tests ({current.outside})"
+                           + (f"; {len(current.empty)} selected test file(s) ran no tests, {ran} did" if current.empty else ""))
+    elif current.empty:
+        result.not_checked.append(f"tests: {len(current.empty)} selected test file(s) ran no tests: "
+                                  + ", ".join(current.empty[:3]) + (" …" if len(current.empty) > 3 else ""))
     if not current.results:
         result.not_checked.append(f"tests: {runner} found no tests related to the changed files")
         if changed_src and measure:
@@ -132,11 +139,12 @@ def _compare(ctx: Context, command: str, failing: list[TestResult], changed_test
     old = {f: renamed.get(f, f) for f in _files(failing)}
     present = sorted({p for p in old.values() if os.path.exists(os.path.join(tmp, p))})
     then = jsrun.run(command, tmp, files=present, timeout=ctx.cap(ctx.config.budget_seconds))[0] if present else testrun.Run()
-    ok = not then.crashed and not then.timed_out
+    ok = not then.crashed and not then.timed_out and not then.outside
     if not ok:
         result.not_checked.append("comparison with session start: the tests couldn't run on the session-start tree"
                                   + (f" ({then.crashed[:200]})" if then.crashed else ""))
     unverified: list[TestResult] = []
+    found: list[Finding] = []
     for f in failing:
         file, _, name = f.nodeid.partition("::")
         was = old[file]
@@ -148,24 +156,26 @@ def _compare(ctx: Context, command: str, failing: list[TestResult], changed_test
                 rule="test-failing-before", severity="note", location=f.nodeid, evidence=evidence,
                 title=f"{f.nodeid} fails, but it already failed at session start"))
         elif ok and before is not None and before.outcome == "passed":
-            result.findings.append(Finding(
+            found.append(Finding(
                 rule="test-regression", severity="block", location=f.nodeid, evidence=evidence,
                 title=f"{f.nodeid} passed at session start and fails now",
                 action="Fix the code so it passes again. Don't change the test to match new behavior unless that "
                        "behavior change was asked for."))
         elif ok and not name and had_tests:
-            result.findings.append(Finding(
+            found.append(Finding(
                 rule="test-regression", severity="block", location=f.nodeid, evidence=evidence,
                 title=f"{f.nodeid} can't run now, so none of its tests do; it could at session start",
                 action="Fix the import or syntax error."))
         elif ok and file in changed_tests and before is None:
-            result.findings.append(Finding(
+            found.append(Finding(
                 rule="new-test-failing", severity="block", location=f.nodeid, evidence=evidence,
                 title=f"{f.nodeid} is new in this session and fails" if name else
                       f"{f.nodeid} is new in this session and can't run",
                 action="Make the code pass the test (or fix the test if the test itself is wrong)."))
         else:
             unverified.append(f)
+    from notyet.engines.execution import _grouped
+    result.findings += _grouped(found)
     for f in unverified:
         result.findings.append(Finding(
             rule="test-failing", severity="resolve", location=f.nodeid,
@@ -182,8 +192,9 @@ def _crosscheck(ctx: Context, command: str, current: testrun.Run, edited: list, 
     tmp = _checkout(ctx)
     olds = sorted({d.old_path or d.path for d in edited})
     then = jsrun.run(command, tmp, files=olds, timeout=ctx.cap(ctx.config.budget_seconds))[0]
-    if then.crashed or then.timed_out:
-        result.not_checked.append("session-start tests on the new code: they didn't run on the session-start tree")
+    if then.crashed or then.timed_out or then.outside:
+        result.not_checked.append("session-start tests on the new code: they didn't run on the session-start tree"
+                                  + (f" ({then.outside})" if then.outside else ""))
         return
     with tempfile.TemporaryDirectory(prefix="notyet-oldtests-") as holder:
         mixed = os.path.realpath(holder)
@@ -196,7 +207,7 @@ def _crosscheck(ctx: Context, command: str, current: testrun.Run, edited: list, 
                     f.write(text)
         snapshot.link_node_modules(ctx.root, mixed)
         old_on_new = jsrun.run(command, mixed, files=olds, timeout=ctx.cap(ctx.config.budget_seconds))[0]
-    if old_on_new.crashed or old_on_new.timed_out:
+    if old_on_new.crashed or old_on_new.timed_out or old_on_new.outside:
         result.not_checked.append("session-start tests on the new code: they couldn't run there")
         return
     now_path = {d.old_path or d.path: (d.path if d.status != "D" else None) for d in edited}

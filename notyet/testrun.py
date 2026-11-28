@@ -36,6 +36,8 @@ class Run:
     timed_out: bool = False
     crashed: Optional[str] = None     # pytest itself failed to run (usage error, internal error)
     aborted: bool = False             # it stopped before the end (pytest.exit(), an internal error): what's missing is unknown
+    outside: Optional[str] = None     # an error outside any test that the runner reported (Vitest/Jest): what it said
+    empty: list[str] = field(default_factory=list)      # test files that ran no tests (Vitest/Jest)
 
     @property
     def failures(self) -> list[TestResult]:

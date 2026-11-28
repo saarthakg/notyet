@@ -12,6 +12,8 @@ from tests.conftest import _git, _write
 def test_which_runner_and_which_files():
     assert jsrun.runner_of("npx vitest") == "vitest" and jsrun.runner_of("node_modules/.bin/jest --ci") == "jest"
     assert jsrun.runner_of("npx vitest run") == "vitest" and jsrun.runner_of(".venv/bin/python -m pytest") is None
+    assert jsrun.is_test("src/addDays/test.ts") and jsrun.is_test("src/addDays/test.tp.ts")
+    assert not jsrun.is_test("src/latest.ts") and not jsrun.is_test("src/contest.ts")
     assert jsrun.is_test("src/a.test.ts") and jsrun.is_test("src/__tests__/a.tsx") and jsrun.is_test("b.spec.mjs")
     assert jsrun.is_source("src/a.ts") and not jsrun.is_test("src/a.ts")
     assert not jsrun.is_source("types/a.d.ts") and not jsrun.is_source("node_modules/x/a.js")
@@ -181,3 +183,28 @@ def test_examples_a_comment_introduces_and_integration_helpers(plain_ts):
     _write(plain_ts, "integration/a-test.ts", 'import { isNoise } from "./helpers/console"\nisNoise("")\n')
     _write(plain_ts, "src/index.ts", 'export * from "./calc"\n')
     assert _finish(plain_ts, session) == []
+
+
+def test_an_error_outside_the_tests_is_not_a_pass(tmp_path, monkeypatch):
+    # date-fns: a browser project couldn't start; the report said success, 39 of 40 files "passed" with no tests in
+    # them, and vitest exited 1
+    root = tmp_path.resolve()
+    report = {"success": True, "testResults": [
+        {"name": str(root / "a/test.ts"), "status": "passed", "assertionResults": [
+            {"ancestorTitles": [], "title": "t", "status": "passed", "failureMessages": []}]},
+        {"name": str(root / "b/test.ts"), "status": "passed", "assertionResults": []}]}
+
+    class Done:
+        returncode, pid = 1, 0
+
+        def __init__(self, argv, **kw):
+            out = argv[[i for i, a in enumerate(argv) if a.startswith("--outputFile=")][0]].split("=", 1)[1]
+            with open(out, "w") as f:
+                json.dump(report, f)
+
+        def communicate(self, timeout=None):
+            return "", "Error: browserType.launch: Executable doesn't exist at /x/chrome\n    at y.js:1"
+    monkeypatch.setattr(jsrun.subprocess, "Popen", Done)
+    run, _ = jsrun.run("node_modules/.bin/vitest", str(root), related=["src/a.ts"])
+    assert run.outside == "Error: browserType.launch: Executable doesn't exist at /x/chrome"
+    assert run.empty == ["b/test.ts"] and not run.crashed

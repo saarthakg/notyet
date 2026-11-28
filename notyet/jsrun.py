@@ -22,7 +22,8 @@ from typing import Optional
 from notyet.testrun import Run, TestResult, clean_environ
 
 SOURCE = re.compile(r"\.(?:[mc]?[jt]sx?)$")
-TEST = re.compile(r"(?:[._-](?:test|spec)\.[mc]?[jt]sx?$)|(?:(?:^|/)__tests__/.+\.[mc]?[jt]sx?$)")
+TEST = re.compile(r"(?:[._-](?:test|spec)\.[mc]?[jt]sx?$)|(?:(?:^|/)__tests__/.+\.[mc]?[jt]sx?$)|"
+                  r"(?:(?:^|/)(?:test|spec)(?:\.[\w-]+)*\.[mc]?[jt]sx?$)")       # date-fns: addDays/test.ts, test.tp.ts
 SKIP_DIRS = ("node_modules/", "dist/", "build/", "coverage/", ".next/", "out/")
 OUTCOMES = {"passed": "passed", "failed": "failed", "pending": "skipped", "skipped": "skipped", "todo": "skipped",
             "disabled": "skipped", "focused": "passed"}
@@ -132,10 +133,14 @@ def run(command: str, cwd: str, *, files: Optional[list[str]] = None, related: O
             _stop(proc)
             stdout, stderr = "", ""
         results = read_report(report, cwd)
-        out = Run(results=results, seconds=time.monotonic() - start, timed_out=timed_out)
+        out = Run(results=results, seconds=time.monotonic() - start, timed_out=timed_out, empty=_empty_files(report, cwd))
         if not results and not timed_out and (proc.returncode != 0 or not os.path.exists(report)):
             tail = (stdout + stderr).strip().splitlines()[-6:]
             out.crashed = f"the test command exited {proc.returncode} without results: " + " | ".join(tail)
+        elif not timed_out and proc.returncode != 0 and not out.failures:
+            # it says it failed and no test did: an error outside the tests (a setup file, a browser that won't start),
+            # and the files it never got to report as passed with no tests in them
+            out.outside = _first_error(stdout + stderr) or f"the test command exited {proc.returncode}"
         hits = read_coverage(os.path.join(cov_dir, "coverage-final.json"), cwd) if coverage_of and not timed_out else None
         return out, hits
 
@@ -173,6 +178,25 @@ def read_report(path: str, cwd: str) -> dict[str, TestResult]:
             message = _plain("\n".join(case.get("failureMessages") or []))
             out[nodeid] = TestResult(nodeid, outcome, message, (case.get("duration") or 0) / 1000)
     return out
+
+
+def _empty_files(path: str, cwd: str) -> list[str]:
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    real = os.path.realpath(cwd)
+    return sorted(_relative(s.get("name", ""), real) for s in data.get("testResults", [])
+                  if not s.get("assertionResults") and s.get("status") != "failed")
+
+
+_ERROR = re.compile(r"^\s*((?:[A-Z]\w*)?Error\b.*)$", re.MULTILINE)
+
+
+def _first_error(text: str) -> Optional[str]:
+    m = _ERROR.search(_plain(text))
+    return m.group(1).strip()[:200] if m else None
 
 
 def read_coverage(path: str, cwd: str) -> Optional[dict[str, dict[str, set[int]]]]:
