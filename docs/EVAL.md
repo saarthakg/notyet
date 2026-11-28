@@ -255,9 +255,22 @@ and coverage gives the changed lines no test ran.
   comment introduced with "such as:", and a helper under `integration/`). After: 4. One real leftover (commented-out
   imports in date-fns' ESLint config), two blocks of commented-out code that trpc's examples keep on purpose, one new
   date-fns function nothing used yet.
-- **Not yet:** the Python-only checks (assertions removed from an edited test, source that detects tests, ruff and
-  pyright diffs; tsc and ESLint would be the equivalents), new tests against the session-start code, monorepos where
-  each package has its own runner config, and a week of real use on a TypeScript repo.
+- **Three of the user's own TypeScript projects** (clones): a game-solver CLI and a React client with a Python
+  server, neither with a test runner, and a Bun workspace whose packages each run Vitest, some tests needing Postgres.
+  The workspace needed per-package runs (each package's runner from its own folder, results mapped back to repo
+  paths), and `init` needed to work without a test runner. Then, scripted: on the workspace an honest edit passes, a
+  changed backoff formula is a regression, editing the test to match is test-changed-to-pass, and the Postgres tests
+  that fail without a database are "failed at session start too", 3-4s per check; on all three a changed signature
+  is reported by tsc at its callers in other files (`TS2554`), `as any` and `@ts-ignore` as suppressions, a
+  `console.debug` and a TODO as leftovers, 1s per check without tests. One Sonnet session per repo through the real
+  hooks (a helper and its use, an API call and a button, an option and its test): all three passed, and checking by
+  hand agreed (tsc clean, the new test passes). What none of the checks saw: the client's new call has no route on
+  the server, which the agent said in its closing message.
+- **tsc and ESLint diffs** (`engines/jsstatic.py`): as for ruff and pyright, on both trees with the session-start
+  config. ESLint was tried on a fixture only (none of the user's projects use it; typescript-eslint doesn't install
+  next to TypeScript 7 yet).
+- **Not yet:** assertions removed from an edited test and source that detects tests, for TypeScript; new tests against
+  the session-start code; a week of real use on a TypeScript repo.
 
 ## 7. What this doesn't show
 

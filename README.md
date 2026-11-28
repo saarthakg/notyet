@@ -208,9 +208,11 @@ command = ".venv/bin/python -m pytest"   # or "node_modules/.bin/vitest", "node_
 budget_seconds = 60                      # time for tests at each check
 widen_seconds = 20                       # of that, for tests beyond the ones that use the changed code
 
-[static]                                 # optional
+[static]                                 # optional: only what the session added is reported
 ruff = ".venv/bin/ruff"
 pyright = ".venv/bin/pyright"
+tsc = "node_modules/.bin/tsc"            # per nearest tsconfig.json, so broken callers in other files show
+eslint = "node_modules/.bin/eslint"
 
 [gate]
 mode = "report"                          # or "enforce"
@@ -239,10 +241,11 @@ reported.
 
 ## Limits
 
-- Python with pytest, and TypeScript/JavaScript with Vitest or Jest. For TypeScript the checks that read
-  code (leftovers, code nothing calls) use a small lexer, not a parser; the Python-only checks (assertions
-  removed from an edited test, code that detects it's under test, ruff/pyright) don't run there yet.
-  Changed lines no test runs need Jest, or `@vitest/coverage-v8` for Vitest.
+- Python with pytest, and TypeScript/JavaScript with Vitest or Jest (one runner at the root, or one per workspace
+  package). A repo without a test runner still gets the plan, leftover, request and type/lint checks. For
+  TypeScript the checks that read code use a small lexer, not a parser, and two Python checks (assertions removed
+  from an edited test, code that detects it's under test) don't run there yet. Changed lines no test runs need Jest,
+  or `@vitest/coverage-v8` for Vitest.
 - It knows what the tests know, what the agent planned, and what the code says about itself. Work that is
   incomplete against your request in a way none of those shows (a requirement nobody wrote down as a step or a
   test), or hard-coded to the exact inputs the tests use, gets through.
