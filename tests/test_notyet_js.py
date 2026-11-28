@@ -64,7 +64,8 @@ def vitest_modules(tmp_path_factory):
         pytest.skip("Node isn't installed")
     where = tmp_path_factory.mktemp("vitest")
     (where / "package.json").write_text('{"name": "v", "private": true, "type": "module"}')
-    done = subprocess.run(["npm", "i", "-D", "-s", "--no-audit", "--no-fund", "vitest@5", "@vitest/coverage-v8@5"],
+    done = subprocess.run(["npm", "i", "-D", "-s", "--no-audit", "--no-fund", "vitest@5", "@vitest/coverage-v8@5",
+                           "typescript@5", "eslint@9"],
                           cwd=where, capture_output=True, text=True, timeout=300)
     if done.returncode != 0:
         pytest.skip(f"couldn't install vitest: {done.stderr[-300:]}")
@@ -208,3 +209,31 @@ def test_an_error_outside_the_tests_is_not_a_pass(tmp_path, monkeypatch):
     run, _ = jsrun.run("node_modules/.bin/vitest", str(root), related=["src/a.ts"])
     assert run.outside == "Error: browserType.launch: Executable doesn't exist at /x/chrome"
     assert run.empty == ["b/test.ts"] and not run.crashed
+
+
+def test_typescript_suppressions():
+    from notyet.engines import jsstatic
+    source = ('const s = "// @ts-ignore as any"\n// @ts-ignore\nconst x = y as any\n'
+              '/* eslint-disable no-var */\nconst z = w as unknown as Foo\n// eslint-disable-next-line no-console\n')
+    assert [(n, kind) for n, kind, _ in jsstatic.suppressions(source)] == [
+        (2, "// @ts-ignore"), (3, "as any"), (4, "// eslint-disable"), (6, "// eslint-disable-next-line")]
+
+
+def test_new_type_and_lint_errors(tsrepo):
+    _write(tsrepo, "tsconfig.json", '{"compilerOptions": {"strict": true, "noEmit": true, "module": "esnext", '
+                                    '"moduleResolution": "bundler", "skipLibCheck": true}, "include": ["src"]}\n')
+    _write(tsrepo, "eslint.config.js", 'export default [{ files: ["**/*.js"], rules: { "no-var": "error" } }];\n')
+    _write(tsrepo, "src/util.js", "export function twice(x) {\n  return x * 2\n}\n")
+    _write(tsrepo, ".notyet.toml", (tsrepo / ".notyet.toml").read_text().replace(
+        "[gate]", '[static]\ntsc = "node_modules/.bin/tsc"\neslint = "node_modules/.bin/eslint"\n[gate]'))
+    _git(tsrepo, "add", "-A")
+    _git(tsrepo, "commit", "-qm", "static")
+    # a changed signature breaks its caller in another file; `var` in new JavaScript
+    verdict, found = _check(tsrepo, "static", [
+        ("src/calc.ts", "export function add(a: number, b: number): number {\n  return a + b",
+         "export function add(a: number, b: number): string {\n  return `${a + b}`"),
+        ("src/util.js", "  return x * 2\n", "  var y = x * 2\n  return y\n")])
+    assert [r for r, where in found if where.startswith("src/total.ts")] == ["type-error-new"]
+    assert ("lint-new", "src/util.js:2") in found
+    assert _check(tsrepo, "fine", [("src/util.js", "  return x * 2\n", "  const y = x * 2\n  return y\n")])[1] == [
+        ("untested-change", "src/util.js:2")]

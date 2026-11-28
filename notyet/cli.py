@@ -47,15 +47,17 @@ def cmd_init(args) -> int:
         print(f"{path} already exists (use --force to overwrite).")
         return 1
     command = args.test_command or config_mod.detect_test_command(root)
-    if not command:
-        print("Couldn't find a pytest setup. Pass --test-command, e.g. --test-command 'python -m pytest'.")
-        return 1
     text = config_mod.render_template(root, command)
     print(f"Will write {path}:\n\n{text}")
+    if not command:
+        print("No test runner found (pytest, Vitest or Jest). notyet will still check what doesn't need tests: the "
+              "agent's plan, leftovers, code nothing calls, what the request asked for, and new type or lint errors "
+              "where configured. Pass --test-command to add one.\n")
     if not _confirm("Write it?", args.yes):
         return 1
     path.write_text(text)
-    print(_try_command(root, command))
+    if command:
+        print(_try_command(root, command))
     if os.environ.get("CLAUDE_PLUGIN_ROOT"):      # run by the plugin's /notyet:init: its hooks are already there
         print(f"Wrote {path}. The plugin's hooks check from the next prompt on, in report mode.")
     else:
@@ -70,6 +72,14 @@ def _try_command(root: str, command: str) -> str:
     from notyet.pyresolve import find_python_source_roots
     from notyet import jsrun
     if jsrun.runner_of(command):
+        packages = [p for p in jsrun.test_packages(root) if p]
+        if packages:            # a workspace: each package's runner, from its folder
+            each = {p: jsrun.listed(jsrun.command_for(command, root, p), os.path.join(root, p)) for p in packages}
+            broken = [p for p, n in each.items() if n is None]
+            out = "The test command works in each package: " + ", ".join(f"{p} ({n})" for p, n in each.items() if n)
+            if broken:
+                out += f"\nWarning: in {', '.join(broken)} it didn't list any tests."
+            return out
         listed = jsrun.listed(command, root)
         if listed is None:
             return f"Warning: `{command}` didn't list any tests here. Fix the command in {config_mod.CONFIG_FILE} before relying on the gate."

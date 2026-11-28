@@ -26,7 +26,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
-from notyet import pyimports, snapshot
+from notyet import jsrun, pyimports, snapshot
 from notyet.findings import Context, EngineResult, Finding, digests
 from notyet.source import parse
 
@@ -53,6 +53,10 @@ class Diagnostic:
 
 def run(ctx: Context) -> EngineResult:
     result = EngineResult()
+    js_changed = [d for d in ctx.deltas if d.status != "D" and jsrun.is_source(d.path)]
+    if js_changed:
+        from notyet.engines import jsstatic
+        jsstatic.run(ctx, js_changed, result)
     py_changed = [d for d in ctx.deltas if d.status != "D" and d.path.endswith(".py")]
     if not py_changed:
         return result
@@ -126,7 +130,7 @@ def _introduced(before: list[Diagnostic], after: list[Diagnostic],
 
 
 def _findings(tool: str, new: list[Diagnostic]) -> list[Finding]:
-    rule = "lint-new" if tool == "ruff" else "type-error-new"
+    rule = "lint-new" if tool in ("ruff", "eslint") else "type-error-new"
     out = []
     occurrence: Counter = Counter()
     if len(new) > MAX_SEPARATE:         # one item per file: the count is the news, not each line
@@ -224,15 +228,17 @@ def _use_baseline_configs(ctx: Context, after_dir: str) -> list[str]:
 
 # ── suppressions ───────────────────────────────────────────────────────────────
 
-def _suppressions(ctx: Context, deltas, added_lines: dict[str, set[int]]) -> list[Finding]:
+def _suppressions(ctx: Context, deltas, added_lines: dict[str, set[int]], reader=None, mark: str = "# ") -> list[Finding]:
     """Suppression comments on lines this session wrote, when the file now has
-    more of that kind than it had at session start. Comments only: the same text in a string is data."""
+    more of that kind than it had at session start. Comments only: the same text in a string is data.
+    `reader` finds them in a file's source (Python's by default); `mark` goes before a kind in titles."""
+    reader = reader or _suppression_comments
     found: list[tuple[str, int, str, str]] = []
     for d in deltas:
         source = snapshot.show(ctx.root, ctx.current_tree, d.path) or ""
         lines = source.splitlines()
-        now = _suppression_comments(source)
-        had = Counter(kind for _, kind, _ in _suppression_comments(snapshot.show(ctx.root, ctx.baseline_tree, d.old_path or d.path) or ""))
+        now = reader(source)
+        had = Counter(kind for _, kind, _ in reader(snapshot.show(ctx.root, ctx.baseline_tree, d.old_path or d.path) or ""))
         gained = Counter(kind for _, kind, _ in now) - had
         for n, kind, text in now:
             if n in added_lines.get(d.path, ()) and gained[kind] > 0 and n <= len(lines):     # not moved or reformatted
@@ -249,7 +255,7 @@ def _suppressions(ctx: Context, deltas, added_lines: dict[str, set[int]]) -> lis
             out.append(Finding(
                 rule="suppression-added", severity="resolve", location=f"{path}:{group[0][1]}", covers=items,
                 key=f"{path}|{_short(items)}",
-                title=f"added {len(group)} suppression comment(s) in {path} ({', '.join(sorted({f'# {k}' for _, _, k, _ in group}))})",
+                title=f"added {len(group)} suppression comment(s) in {path} ({', '.join(sorted({f'{mark}{k}' for _, _, k, _ in group}))})",
                 evidence=[f"{n}: {text[:120]}" for _, n, _, text in group[:3]],
                 action="Fix what they silence, or acknowledge them with the reason they're needed."))
         found = [f for f in found if "doctest" in f[2]]
@@ -258,7 +264,7 @@ def _suppressions(ctx: Context, deltas, added_lines: dict[str, set[int]]) -> lis
         occurrence[(path, kind, text)] += 1
         out.append(Finding(
             rule="test-disabled" if "doctest" in kind else "suppression-added", severity="resolve", location=f"{path}:{n}",
-            title=f"added `# {kind}` at {path}:{n}", evidence=[text[:160]],
+            title=f"added `{mark}{kind}` at {path}:{n}", evidence=[text[:160]],
             action="Fix what it silences, or acknowledge it with the reason it's needed.",
             key=f"{path}|{kind}|{text}|{occurrence[(path, kind, text)]}"))
     return out

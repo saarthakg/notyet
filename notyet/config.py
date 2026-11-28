@@ -57,6 +57,8 @@ class Config:
     send_back: str = "unknown"                # unknown | all: what an enforcing gate sends the agent back for
     ruff: Optional[str] = None                # command that runs ruff, e.g. ".venv/bin/ruff"
     pyright: Optional[str] = None             # command that runs pyright
+    tsc: Optional[str] = None                 # command that runs the TypeScript compiler, e.g. "node_modules/.bin/tsc"
+    eslint: Optional[str] = None              # command that runs ESLint
     static_budget_seconds: int = 60
     rules: dict[str, str] = field(default_factory=dict)   # rule -> block | resolve | note | off
     source: str = "defaults"                  # where the config was read from
@@ -111,6 +113,7 @@ def parse(text: Optional[str], source: str) -> Config:
     cfg.budget_seconds = seconds(test, "budget_seconds", cfg.budget_seconds)
     cfg.widen_seconds = seconds(test, "widen_seconds", cfg.widen_seconds)
     cfg.ruff, cfg.pyright = command(static, "ruff"), command(static, "pyright")
+    cfg.tsc, cfg.eslint = command(static, "tsc"), command(static, "eslint")
     cfg.static_budget_seconds = seconds(static, "budget_seconds", cfg.static_budget_seconds)
     for rule, severity in table("rules").items():
         if severity in RULE_SETTINGS:
@@ -178,13 +181,36 @@ def detect_static_tools(root: str) -> dict[str, str]:
         else:
             if shutil.which(tool):
                 found[tool] = tool
+    for tool, configs in (("tsc", ("tsconfig.json",)),
+                          ("eslint", ("eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts",
+                                      ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yml"))):
+        if not any(_nearby(r, name) for name in configs):
+            continue
+        for where in [r, *sorted(p.parent for p in r.glob("*/package.json")), *sorted(p.parent for p in r.glob("*/*/package.json"))]:
+            if (where / "node_modules" / ".bin" / tool).exists():
+                found[tool] = str((where / "node_modules" / ".bin" / tool).relative_to(r))
+                break
     return found
 
 
-def render_template(root: str, command: str) -> str:
+def _nearby(root: Path, name: str) -> bool:
+    """Is there a `name` at the root or up to two folders down (a workspace's packages), outside node_modules?"""
+    return (root / name).exists() or any("node_modules" not in p.parts for p in root.glob(f"*/{name}")) \
+        or any("node_modules" not in p.parts for p in root.glob(f"*/*/{name}"))
+
+
+def render_template(root: str, command: Optional[str]) -> str:
     tools = detect_static_tools(root)
-    lines = [f'{t} = "{tools[t]}"' if t in tools else f'# {t} = "{t}"' for t in ("ruff", "pyright")]
-    return TEMPLATE.format(command=command, static="\n".join(lines))
+    js = bool(jsrun_detect(root)) or (Path(root) / "package.json").exists()
+    names = ("tsc", "eslint", "ruff", "pyright") if js else ("ruff", "pyright", "tsc", "eslint")
+    lines = [f'{t} = "{tools[t]}"' for t in names if t in tools] + [f'# {t} = "{t}"' for t in names if t not in tools]
+    text = TEMPLATE.format(command=command or "", static="\n".join(lines))
+    return text if command else text.replace('command = ""', '# command = "node_modules/.bin/vitest"   # none found')
+
+
+def jsrun_detect(root: str) -> Optional[str]:
+    from notyet import jsrun
+    return jsrun.detect_command(root)
 
 
 def _read(path: Path) -> str:

@@ -69,6 +69,9 @@ def detect_command(root: str) -> Optional[str]:
         if name in deps or re.search(rf"\b{name}\b", script):
             local = os.path.join("node_modules", ".bin", name)
             return local if os.path.exists(os.path.join(root, local)) else f"npx {name}"
+    for package in test_packages(root):        # a workspace: each package runs its own; this names the runner
+        if package and (inner := detect_command(os.path.join(root, package))):
+            return f"npx {runner_of(inner)}"
     return None
 
 
@@ -88,17 +91,22 @@ def listed(command: str, root: str, timeout: float = 120) -> Optional[str]:
     return f"{len(found)} test(s)" if runner == "vitest" else f"{len(found)} test file(s)"
 
 
-def coverage_available(runner: str, root: str) -> bool:
+def coverage_available(runner: str, root: str, paths: tuple[str, ...] | list[str] = ()) -> bool:
+    """Can the runner record coverage, at the root or in the packages of `paths`?"""
     if runner == "jest":
         return True
-    return any(os.path.isdir(os.path.join(root, "node_modules", "@vitest", p)) for p in ("coverage-v8", "coverage-istanbul"))
+    folders = {root} | {os.path.join(root, package_of(root, p)) for p in paths}
+    return any(os.path.isdir(os.path.join(f, "node_modules", "@vitest", p)) for f in folders
+               for p in ("coverage-v8", "coverage-istanbul"))
 
 
 def run(command: str, cwd: str, *, files: Optional[list[str]] = None, related: Optional[list[str]] = None,
-        coverage_of: Optional[list[str]] = None, timeout: float = 300, env: Optional[dict] = None
+        coverage_of: Optional[list[str]] = None, timeout: float = 300, env: Optional[dict] = None, base: Optional[str] = None
         ) -> tuple[Run, Optional[dict[str, dict[str, set[int]]]]]:
-    """Run the tests in `files`, or those related to the source files in `related` (or all, with neither).
-    Returns the run, and for `coverage_of` (repo-relative paths) {path: {"lines": executable, "hit": ran}}."""
+    """Run the tests in `files`, or those related to the source files in `related` (or all, with neither), paths
+    relative to `cwd`. Returns the run, and for `coverage_of` {path: {"lines": executable, "hit": ran}}. Paths in the
+    results are relative to `base` (default `cwd`): a package's run in a monorepo reports repo paths."""
+    base = base or cwd
     runner = runner_of(command) or "jest"
     argv = shlex.split(command)
     if runner == "vitest" and argv[-1:] == ["run"]:
@@ -132,8 +140,8 @@ def run(command: str, cwd: str, *, files: Optional[list[str]] = None, related: O
             timed_out = True
             _stop(proc)
             stdout, stderr = "", ""
-        results = read_report(report, cwd)
-        out = Run(results=results, seconds=time.monotonic() - start, timed_out=timed_out, empty=_empty_files(report, cwd))
+        results = read_report(report, base)
+        out = Run(results=results, seconds=time.monotonic() - start, timed_out=timed_out, empty=_empty_files(report, base))
         if not results and not timed_out and (proc.returncode != 0 or not os.path.exists(report)):
             tail = (stdout + stderr).strip().splitlines()[-6:]
             out.crashed = f"the test command exited {proc.returncode} without results: " + " | ".join(tail)
@@ -141,8 +149,92 @@ def run(command: str, cwd: str, *, files: Optional[list[str]] = None, related: O
             # it says it failed and no test did: an error outside the tests (a setup file, a browser that won't start),
             # and the files it never got to report as passed with no tests in them
             out.outside = _first_error(stdout + stderr) or f"the test command exited {proc.returncode}"
-        hits = read_coverage(os.path.join(cov_dir, "coverage-final.json"), cwd) if coverage_of and not timed_out else None
+        hits = read_coverage(os.path.join(cov_dir, "coverage-final.json"), base) if coverage_of and not timed_out else None
         return out, hits
+
+
+def package_of(root: str, path: str) -> str:
+    """The repo-relative folder of the package whose test runner covers `path`: the nearest one with Vitest or Jest
+    in its package.json or a config file of theirs. "" for the repo's root (a single package)."""
+    folder = os.path.dirname(path)
+    while folder:
+        if has_runner(os.path.join(root, folder)):
+            return folder
+        folder = os.path.dirname(folder)
+    return ""
+
+
+def has_runner(folder: str) -> bool:
+    if any(os.path.exists(os.path.join(folder, f"{name}.config.{ext}")) for name in ("vitest", "jest")
+           for ext in ("ts", "mts", "cts", "js", "mjs", "cjs", "json")):
+        return True
+    try:
+        with open(os.path.join(folder, "package.json"), encoding="utf-8") as f:
+            pkg = json.load(f)
+    except (OSError, ValueError):
+        return False
+    deps = {**pkg.get("dependencies", {}), **pkg.get("devDependencies", {})}
+    return "vitest" in deps or "jest" in deps or bool(re.search(r"\b(vitest|jest)\b", str(pkg.get("scripts", {}).get("test", ""))))
+
+
+def test_packages(root: str) -> list[str]:
+    """Every package with its own test runner: the root's, or a workspace's (apps/server, packages/core)."""
+    found = []
+    for folder, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in ("node_modules", ".git", "dist", "build", "coverage") and not d.startswith(".")]
+        rel = os.path.relpath(folder, root)
+        if rel.count(os.sep) > 3:
+            dirs[:] = []
+        if "package.json" in files and has_runner(folder):
+            found.append("" if rel == "." else rel)
+    return sorted(found) or [""]
+
+
+def command_for(command: str, root: str, package: str) -> str:
+    """The configured command, or the package's own copy of its runner when it has one."""
+    if not package:
+        return command
+    runner = runner_of(command) or "vitest"
+    local = os.path.join(root, package, "node_modules", ".bin", runner)
+    return shlex.quote(local) if os.path.exists(local) else command
+
+
+def run_packages(command: str, root: str, *, files: Optional[list[str]] = None, related: Optional[list[str]] = None,
+                 coverage_of: Optional[list[str]] = None, timeout: float = 300
+                 ) -> tuple[Run, Optional[dict[str, dict[str, set[int]]]]]:
+    """`run`, for a repo whose packages each have their own runner: each package's files run from its folder, and the
+    results come back as one run with repo paths. A single-package repo is one ordinary run."""
+    groups: dict[str, dict[str, list[str]]] = {}
+    if files is None and related is None:
+        for package in test_packages(root):
+            groups[package] = {"files": [], "related": [], "cov": []}
+    for key, paths in (("files", files or []), ("related", related or []), ("cov", coverage_of or [])):
+        for p in paths:
+            groups.setdefault(package_of(root, p), {"files": [], "related": [], "cov": []})[key].append(p)
+    if list(groups) == [""] or not groups:
+        return run(command, root, files=files, related=related, coverage_of=coverage_of, timeout=timeout)
+    merged, hits = Run(), None
+    deadline = time.monotonic() + timeout
+    for package, g in sorted(groups.items()):
+        if not (g["files"] or g["related"]) and (files is not None or related is not None):
+            continue
+        here, cov = run(command_for(command, root, package), os.path.join(root, package),
+                        files=_within(package, g["files"]) if files is not None else None,
+                        related=_within(package, g["related"]) if related is not None else None,
+                        coverage_of=_within(package, g["cov"]) or None, timeout=max(5.0, deadline - time.monotonic()), base=root)
+        merged.results.update(here.results)
+        merged.seconds += here.seconds
+        merged.timed_out = merged.timed_out or here.timed_out
+        merged.empty += here.empty
+        merged.crashed = merged.crashed or (f"{package}: {here.crashed}" if here.crashed else None)
+        merged.outside = merged.outside or (f"{package}: {here.outside}" if here.outside else None)
+        if cov is not None:
+            hits = {**(hits or {}), **cov}
+    return merged, hits
+
+
+def _within(package: str, paths: list[str]) -> list[str]:
+    return [os.path.relpath(p, package or ".") for p in paths]
 
 
 def _stop(proc: subprocess.Popen) -> None:

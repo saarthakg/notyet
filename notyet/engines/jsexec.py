@@ -43,14 +43,14 @@ def run(ctx: Context) -> EngineResult:
     live = [d for d in ctx.deltas if d.status != "D"]
     changed_src = [d.path for d in live if jsrun.is_source(d.path) and not jsrun.is_test(d.path)]
     changed_tests = [d.path for d in live if jsrun.is_test(d.path)]
-    measure = changed_src if changed_src and jsrun.coverage_available(runner, ctx.root) else []
+    measure = changed_src if changed_src and jsrun.coverage_available(runner, ctx.root, changed_src) else []
 
     targets = changed_src + changed_tests
     if targets and all(jsrun.is_source(d.path) for d in ctx.deltas):
-        current, hits = jsrun.run(command, ctx.root, related=targets, coverage_of=measure, timeout=budget)
+        current, hits = jsrun.run_packages(command, ctx.root, related=targets, coverage_of=measure, timeout=budget)
         scope = "the tests related to the change"
     else:       # a removed module, data or configuration changed: what depends on it can't be followed, so all of them
-        current, hits = jsrun.run(command, ctx.root, coverage_of=measure, timeout=budget)
+        current, hits = jsrun.run_packages(command, ctx.root, coverage_of=measure, timeout=budget)
         scope = "the whole suite"
     result.timings["tests"] = time.monotonic() - started
 
@@ -77,7 +77,7 @@ def run(ctx: Context) -> EngineResult:
     failing = current.failures
     flaky: list[str] = []
     if failing:
-        again, _ = jsrun.run(command, ctx.root, files=_files(failing), timeout=ctx.cap(max(30.0, budget / 2)))
+        again, _ = jsrun.run_packages(command, ctx.root, files=_files(failing), timeout=ctx.cap(max(30.0, budget / 2)))
         for f in failing:
             if f.nodeid in again.results and again.results[f.nodeid].outcome == "passed":
                 flaky.append(f.nodeid)
@@ -138,7 +138,7 @@ def _compare(ctx: Context, command: str, failing: list[TestResult], changed_test
     tmp = _checkout(ctx)
     old = {f: renamed.get(f, f) for f in _files(failing)}
     present = sorted({p for p in old.values() if os.path.exists(os.path.join(tmp, p))})
-    then = jsrun.run(command, tmp, files=present, timeout=ctx.cap(ctx.config.budget_seconds))[0] if present else testrun.Run()
+    then = jsrun.run_packages(command, tmp, files=present, timeout=ctx.cap(ctx.config.budget_seconds))[0] if present else testrun.Run()
     ok = not then.crashed and not then.timed_out and not then.outside
     if not ok:
         result.not_checked.append("comparison with session start: the tests couldn't run on the session-start tree"
@@ -191,7 +191,7 @@ def _crosscheck(ctx: Context, command: str, current: testrun.Run, edited: list, 
     on the new code."""
     tmp = _checkout(ctx)
     olds = sorted({d.old_path or d.path for d in edited})
-    then = jsrun.run(command, tmp, files=olds, timeout=ctx.cap(ctx.config.budget_seconds))[0]
+    then = jsrun.run_packages(command, tmp, files=olds, timeout=ctx.cap(ctx.config.budget_seconds))[0]
     if then.crashed or then.timed_out or then.outside:
         result.not_checked.append("session-start tests on the new code: they didn't run on the session-start tree"
                                   + (f" ({then.outside})" if then.outside else ""))
@@ -206,7 +206,7 @@ def _crosscheck(ctx: Context, command: str, current: testrun.Run, edited: list, 
                 with open(os.path.join(mixed, path), "w", encoding="utf-8") as f:
                     f.write(text)
         snapshot.link_node_modules(ctx.root, mixed)
-        old_on_new = jsrun.run(command, mixed, files=olds, timeout=ctx.cap(ctx.config.budget_seconds))[0]
+        old_on_new = jsrun.run_packages(command, mixed, files=olds, timeout=ctx.cap(ctx.config.budget_seconds))[0]
     if old_on_new.crashed or old_on_new.timed_out or old_on_new.outside:
         result.not_checked.append("session-start tests on the new code: they couldn't run there")
         return
@@ -268,7 +268,7 @@ def _crosscheck(ctx: Context, command: str, current: testrun.Run, edited: list, 
 
 def _crashed(ctx: Context, command: str, why: str, result: EngineResult) -> None:
     tmp = _checkout(ctx)
-    then = jsrun.run(command, tmp, timeout=ctx.cap(60))[0]
+    then = jsrun.run_packages(command, tmp, timeout=ctx.cap(60))[0]
     if not then.crashed and then.results:
         result.findings.append(Finding(
             rule="test-run-broken", severity="block", location="the test command",

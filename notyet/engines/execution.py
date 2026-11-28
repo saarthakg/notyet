@@ -155,7 +155,7 @@ def run(ctx: Context) -> EngineResult:
         result.checks.append("tests: not needed; the code is as it was at session start")
         return result
     if not cfg.test_command:
-        result.not_checked.append("tests: no test command configured (run `notyet init`)")
+        result.not_checked.append("tests: no test command configured (pytest, Vitest or Jest; `notyet init --force --test-command ...` adds one)")
         return result
     if jsrun.runner_of(cfg.test_command):
         return result       # Vitest or Jest: engines/jsexec.py
