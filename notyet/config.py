@@ -20,7 +20,7 @@ TEMPLATE = """\
 
 [test]
 # How to run this repo's tests. notyet adds its own flags (test selection,
-# junit output), so this must be a pytest invocation for now.
+# reports), so this must run pytest, Vitest or Jest directly (not `npm test`).
 command = "{command}"
 # Seconds for running the tests at each check. The whole check, with the comparisons against
 # session start, takes at most twice that plus two minutes; usually far less.
@@ -138,7 +138,7 @@ def load(root: str, tree: Optional[str] = None) -> Config:
 
 
 def detect_test_command(root: str) -> Optional[str]:
-    """A pytest command for this repo, if it looks like it uses pytest."""
+    """A pytest command for this repo, if it looks like it uses pytest; else a Vitest or Jest one."""
     r = Path(root)
     uses_pytest = (
         (r / "pytest.ini").exists()
@@ -150,7 +150,8 @@ def detect_test_command(root: str) -> Optional[str]:
         or any(r.glob("tests/**/test_*.py"))
     )
     if not uses_pytest:
-        return None
+        from notyet import jsrun
+        return jsrun.detect_command(root)        # Vitest or Jest
     for venv in (".venv", "venv", "env"):
         py = r / venv / "bin" / "python"
         if py.exists():

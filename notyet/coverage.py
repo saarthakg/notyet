@@ -158,13 +158,15 @@ def _excluded(tree: ast.AST, source: str) -> set[int]:
 
 
 def findings(sources: dict[str, str], added: dict[str, set[int]], hits: dict[str, set[int]],
-             removed: Counter[str] | None = None) -> list[Finding]:
+             removed: Counter[str] | None = None, executable: dict[str, set[int]] | None = None) -> list[Finding]:
     """One finding per file with changed executable lines that never ran. `removed`: the lines the session took
-    out, anywhere; one that reappears unchanged was moved, and was as untested before."""
+    out, anywhere; one that reappears unchanged was moved, and was as untested before. `executable`: the lines that
+    can run, per file, when the test runner says (JavaScript); otherwise they're read from the Python source."""
     out = []
     moved: Counter[str] = Counter(removed) if removed else Counter()
     for path in sorted(sources):
-        lines = sorted((added.get(path, set()) & executable_lines(sources[path], path)) - hits.get(path, set()))
+        can_run = executable[path] if executable is not None else executable_lines(sources[path], path)
+        lines = sorted((added.get(path, set()) & can_run) - hits.get(path, set()))
         if not lines:
             continue
         text = sources[path].splitlines()

@@ -173,7 +173,7 @@ def materialize(root: str, tree: str, dest: str, paths: list[str] | None = None)
 
 # Ignored directories a checkout must not share with the working tree.
 _NOT_SHARED = {"__pycache__", ".git", ".venv", "venv", "env", ".tox", ".nox", ".pytest_cache", ".ruff_cache",
-               ".mypy_cache", ".hypothesis", "build", "dist", "htmlcov", "site-packages"}
+               ".mypy_cache", ".hypothesis", "build", "dist", "htmlcov", "site-packages", "node_modules"}
 MAX_IGNORED_FILES = 4000
 MAX_IGNORED_BYTES = 60_000_000
 
@@ -189,6 +189,9 @@ def add_ignored(root: str, dest: str) -> list[str]:
     left_out, room, files = [], MAX_IGNORED_BYTES, MAX_IGNORED_FILES
     for rel in filter(None, listing.split("\0")):
         parts = rel.rstrip("/").split("/")
+        if parts[-1] == "node_modules" and "node_modules" not in parts[:-1]:
+            _link(root, dest, rel.rstrip("/"))      # too big to copy; installed packages are read, not written
+            continue
         if set(parts) & _NOT_SHARED or parts[-1].endswith((".egg-info", ".pyc", ".log")) or parts[-1].startswith(".coverage"):
             continue
         src, target = os.path.join(root, rel.rstrip("/")), os.path.join(dest, rel.rstrip("/"))
@@ -207,6 +210,31 @@ def add_ignored(root: str, dest: str) -> list[str]:
         except (OSError, shutil.Error):
             left_out.append(rel)
     return left_out
+
+
+def link_node_modules(root: str, dest: str) -> list[str]:
+    """Link the repo's node_modules folders into the checkout at `dest` (add_ignored does too). Returns those linked."""
+    try:
+        listing = git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
+    except GitError:
+        return []
+    linked = []
+    for rel in filter(None, listing.split("\0")):
+        parts = rel.rstrip("/").split("/")
+        if parts[-1] == "node_modules" and "node_modules" not in parts[:-1] and _link(root, dest, rel.rstrip("/")):
+            linked.append(rel.rstrip("/"))
+    return linked
+
+
+def _link(root: str, dest: str, rel: str) -> bool:
+    target = os.path.join(dest, rel)
+    if not os.path.isdir(os.path.dirname(target)) or os.path.lexists(target):
+        return False
+    try:
+        os.symlink(os.path.join(root, rel), target)
+    except OSError:
+        return False
+    return True
 
 
 def _measure(path: str, room: int, files: int) -> tuple[int, int]:

@@ -68,6 +68,16 @@ def _try_command(root: str, command: str) -> str:
     from notyet import testrun
     from notyet.engines.execution import source_path_env
     from notyet.pyresolve import find_python_source_roots
+    from notyet import jsrun
+    if jsrun.runner_of(command):
+        listed = jsrun.listed(command, root)
+        if listed is None:
+            return f"Warning: `{command}` didn't list any tests here. Fix the command in {config_mod.CONFIG_FILE} before relying on the gate."
+        out = f"The test command works: it finds {listed}."
+        if jsrun.runner_of(command) == "vitest" and not jsrun.coverage_available("vitest", root):
+            out += ("\nNote: without @vitest/coverage-v8 notyet can't see which changed lines no test runs. "
+                    "`npm i -D @vitest/coverage-v8` (matching your vitest version) turns that on.")
+        return out
     found = testrun.collect(testrun.anchored(command, root), root, [], timeout=60, env=source_path_env(root))
     if found is None:
         return f"Warning: `{command} --collect-only` didn't work here. Fix the command in {config_mod.CONFIG_FILE} before relying on the gate."

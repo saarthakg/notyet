@@ -47,8 +47,8 @@ Engine = Callable[[Context], EngineResult]
 
 
 def default_engines() -> list[Engine]:
-    from notyet.engines import asked, execution, finish, gaming, history, integrity, static, undone
-    return [execution.run, integrity.run, gaming.run, finish.run, asked.run, static.run, undone.run, history.run]
+    from notyet.engines import asked, execution, finish, gaming, history, integrity, jsexec, static, undone
+    return [execution.run, jsexec.run, integrity.run, gaming.run, finish.run, asked.run, static.run, undone.run, history.run]
 
 
 @dataclass

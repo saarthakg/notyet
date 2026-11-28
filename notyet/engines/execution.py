@@ -25,7 +25,7 @@ import traceback
 from collections import Counter
 from pathlib import PurePosixPath
 
-from notyet import coverage, layout, pyimports, snapshot, store, testrun
+from notyet import coverage, jsrun, layout, pyimports, snapshot, store, testrun
 from notyet.findings import Context, EngineResult, Finding
 from notyet.layout import in_test_dir, is_test_module  # noqa: F401  (the eval scripts import them from here)
 from notyet.pyresolve import find_python_source_roots
@@ -157,6 +157,8 @@ def run(ctx: Context) -> EngineResult:
     if not cfg.test_command:
         result.not_checked.append("tests: no test command configured (run `notyet init`)")
         return result
+    if jsrun.runner_of(cfg.test_command):
+        return result       # Vitest or Jest: engines/jsexec.py
     if all(_is_doc(ctx, d.path) for d in ctx.deltas):
         result.checks.append("tests: not needed; only documentation changed")
         return result
