@@ -234,6 +234,31 @@ debugging left in, new code nothing calls.
   were finished every time here; the reports in RESEARCH.md §12 come from long interactive sessions with a to-do list,
   which this harness doesn't reproduce.
 
+### TypeScript and JavaScript (November 2026)
+
+`notyet/jsrun.py`, `engines/jsexec.py`, `engines/jsfinish.py`: Vitest or Jest run the tests related to the change;
+failures are compared with the session-start tree, changed test files' session-start versions run on the new code,
+and coverage gives the changed lines no test ran.
+
+- **Fixtures** (one Vitest, one Jest project): untested line, regression, test changed to pass, test removed, test
+  skipped, new failing test, test file that can't run, honest change. Right on both runners; one runs in the unit tests.
+- **zustand** (pnpm, Vitest 5, coverage-v8): an honest edit passes; a broken helper is blocked (grouped per test
+  file); a skipped failing test is test-disabled; a new branch no test reaches is untested. 1-4s per check. A Haiku
+  session through the real hooks added a `shallowKeys` helper: its lines were reported untested, and the function as
+  used by nothing, which was right (the package's `shallow` entry re-exports only `shallow`).
+- **date-fns** found a real bug in notyet: its browser test project couldn't start here, Vitest ran 1 of 40 selected
+  files, wrote a report saying success and exited 1, and notyet called it a pass. A run that exits non-zero with no
+  failing test, or test files that ran nothing, is now incomplete. date-fns also names its test files `test.ts`,
+  which the test-file pattern now knows. zod needs its own package manager (`nub`) and wasn't tried.
+- **Leftovers and code nothing calls**, on 600 merged commits of zod, hono, ky, trpc, date-fns and react-router
+  (`eval/notyet_finish_precision.py --lang js`): 6 with an item at first. Two were false and fixed (examples a
+  comment introduced with "such as:", and a helper under `integration/`). After: 4. One real leftover (commented-out
+  imports in date-fns' ESLint config), two blocks of commented-out code that trpc's examples keep on purpose, one new
+  date-fns function nothing used yet.
+- **Not yet:** the Python-only checks (assertions removed from an edited test, source that detects tests, ruff and
+  pyright diffs; tsc and ESLint would be the equivalents), new tests against the session-start code, monorepos where
+  each package has its own runner config, and a week of real use on a TypeScript repo.
+
 ## 7. What this doesn't show
 
 - **Incomplete or wrong-but-consistent work passes** when no test, plan step or leftover in the code shows it: a part of

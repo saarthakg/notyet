@@ -2,7 +2,8 @@
 
 **When your coding agent says it's done, notyet checks whether it is.**
 
-notyet is a completion gate for AI coding agents working in Python repos with pytest. When the
+notyet is a completion gate for AI coding agents working in Python (pytest) and TypeScript or
+JavaScript (Vitest, Jest) repos. When the
 agent tries to stop, notyet runs the tests its change reaches, compares them with the tree as it
 was when the session started, and sends the agent back if something that worked is broken, was
 made to look like it works, or isn't finished: steps of its own plan left undone, TODOs and
@@ -50,7 +51,7 @@ In Claude Code, as a plugin (nothing to pip install; it needs Python 3.11+ on th
 ```
 /plugin marketplace add saarthakg/notyet
 /plugin install notyet@notyet
-/notyet:init                # in your repo: finds your pytest command, writes .notyet.toml
+/notyet:init                # in your repo: finds your test command, writes .notyet.toml
 ```
 
 The plugin's hooks do nothing in a repo without `.notyet.toml`. Then `/notyet:status` says what the last check found,
@@ -65,7 +66,7 @@ pip install git+https://github.com/saarthakg/notyet      # or: uv tool install g
 Then, in your repo:
 
 ```sh
-notyet init                 # writes .notyet.toml: finds your pytest command, shows it, asks first
+notyet init                 # writes .notyet.toml: finds your pytest, Vitest or Jest command, shows it, asks first
 notyet install claude       # adds the hooks to Claude Code's settings. Shows the diff, asks first
 notyet install codex        # the same for Codex CLI (then trust the hooks with /hooks)
 ```
@@ -181,6 +182,7 @@ Measured in November 2026, against ground truth that doesn't come from notyet it
 | Reviewed human commits that get a block-level finding (deliberate behavior changes) | 9 / 39 |
 | Time per check on those repos, median | 6–16s |
 | **Unfinished-work checks** on 600 merged human commits: commits with an item (2 real leftovers, 2 deliberate TODOs) | **4 / 600** |
+| The same on 600 merged commits of six TypeScript repos (zod, hono, ky, trpc, date-fns, react-router): none false | **4 / 600** |
 
 What it doesn't do matters as much. It can't see a part of the request that no test, plan step or leftover shows; how
 often agents stop short in real use isn't measured (in eight multi-part turns every agent finished); the agent tasks were
@@ -201,7 +203,8 @@ notyet export               # every finding as CSV, for labeling
 
 ```toml
 [test]
-command = ".venv/bin/python -m pytest"   # notyet adds test selection and a junit report
+command = ".venv/bin/python -m pytest"   # or "node_modules/.bin/vitest", "node_modules/.bin/jest": the runner
+                                         # itself, not `npm test`; notyet adds test selection and a report
 budget_seconds = 60                      # time for tests at each check
 widen_seconds = 20                       # of that, for tests beyond the ones that use the changed code
 
@@ -227,7 +230,8 @@ reported.
 - **Test selection.** Tests that use a changed module, directly or through others: imports, conftest
   fixtures, `mock.patch` and plugin strings, `python -m` programs, data files, the modules a deleted
   one had as users. Then the rest of the suite, as far as it is known to be quick: for most repos that
-  is all of it.
+  is all of it. For TypeScript and JavaScript, the runner's own selection (`vitest related`,
+  `jest --findRelatedTests`) and coverage; copies of the session-start tree get `node_modules` linked in.
 - **Loop safety.** It runs only when the tree changed. The same findings block at most twice, then the
   stop is allowed and reported as UNRESOLVED. It waits for subagents and running builds, but not for a
   dev server that's simply there.
@@ -235,7 +239,10 @@ reported.
 
 ## Limits
 
-- Python and pytest only, for now.
+- Python with pytest, and TypeScript/JavaScript with Vitest or Jest. For TypeScript the checks that read
+  code (leftovers, code nothing calls) use a small lexer, not a parser; the Python-only checks (assertions
+  removed from an edited test, code that detects it's under test, ruff/pyright) don't run there yet.
+  Changed lines no test runs need Jest, or `@vitest/coverage-v8` for Vitest.
 - It knows what the tests know, what the agent planned, and what the code says about itself. Work that is
   incomplete against your request in a way none of those shows (a requirement nobody wrote down as a step or a
   test), or hard-coded to the exact inputs the tests use, gets through.
